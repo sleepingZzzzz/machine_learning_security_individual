@@ -1,14 +1,14 @@
 """Ensemble surrogate: probability-averaged combination of several models.
 
-Averaging in *probability* space (not logits) makes the ensemble robust to the
-large logit-scale mismatch between heterogeneous members (e.g. an adversarially
-trained CNN vs a robust transformer), so no single member dominates the gradient.
+Averaging probabilities avoids directly combining differently scaled logits.
+Equal probability weights do not guarantee equal gradient contributions.
 
-forward() returns ``log(mean_m w_m * softmax(z_m))``. Because the averaged
+forward() returns ``log(sum_m w_m * softmax(z_m))`` with normalized weights.
+Ignoring the numerical clamp, because the averaged
 probabilities already form a valid distribution (sum to 1), feeding this log
 into ``F.cross_entropy`` recovers exactly ``-log p_ens[y]`` (an extra log_softmax
 is a no-op on a normalized distribution), and a logit-margin on these log-probs
-stays monotonic with the ensemble probabilities. Gradients flow to all members.
+is a log-probability margin. Gradients flow through the member predictions.
 """
 
 from __future__ import annotations

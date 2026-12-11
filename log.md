@@ -1,4 +1,19 @@
-# 实验记录 log.md
+# Experiment Log
+
+## Current interpretation and historical corrections · 2026-12-11
+
+**The main showcase result is exp12, at the end of this log, using the configuration selected in exp9/baseline3.** Exp12 evaluates the fixed configuration on new samples; it does not introduce or upgrade an attack baseline. The README provides the current interpretation. The original exp1–exp11 entries, numerical results and contemporary judgments are retained as historical records.
+
+- Historical references to “SOTA” describe comparisons within this project, not a field-wide claim. Baseline numbers do not establish rankings across white-box and transfer settings or across datasets.
+- The 1000-image submission set in exp10 is a subset of the 4000-image development set. It cannot establish independent evaluation or rule out configuration-selection bias. Historical references to an “official” subset mean the locally prepared subset matching the assignment's sample count, not an official independent test split.
+- Target gradients are excluded from transfer-attack generation, but target performance was used during development. The targets were therefore not entirely unseen during configuration selection.
+- The comparison of exp9 with exp3 changes the surrogate ensemble, MI and batch size together. The differences cannot be attributed solely to ensembling. Historical frequency-based and architecture-alignment explanations remain hypotheses that were not separately tested. Plain white-box PGD is a reference, not a certified upper bound on attack effectiveness.
+- Exp11 changes the data, label space, resolution, surrogates, targets and batch size; both surrogates are CNNs. Its results support effectiveness relative to the Gaussian baseline under the recorded conditions, not universal cross-dataset generalization. The historical `resize_size=256` field does not describe the preprocessing actually applied to CIFAR.
+- AUC is the unnormalized trapezoidal integral over the perturbation-budget axis. Cross-model AUC comparisons also reflect differences in clean accuracy. Net accuracy loss is not a conditional attack-success rate. Single historical runs do not establish statistical significance, and small differences cannot be assumed to be “pure noise.”
+
+The recording rules and baseline index below retain their original wording as historical practice. Interpret their SOTA, generalization and upper-bound claims using the corrections above. Current CLI options and reproduction prerequisites are documented in the [README](README.md).
+
+---
 
 > 本文件为对外/可提交的实验主记录（私有深度反思见 .log/记录.md）。
 
@@ -387,3 +402,42 @@
 - **主要改动点**：仅数据集 ImageNet → CIFAR-10（新增 `--dataset cifar10`，配 CIFAR profile：替身/目标模型清单、image_size=32、均衡 100/类子集）；攻击方法/超参与 exp9 一致。
 - **潜在可迭代点**：① 若找到鲁棒 CIFAR Transformer，可补真正异构集成；② 把 ImageNet(4000/1000)+CIFAR-10 三套结果在报告中拼成完整跨数据集泛化证据链。
 - **baseline 判定**：跨数据集、不同模型族，不参与 baseline 的 AUC 排名 → **不升级 baseline，作为 exp9/baseline3 的跨数据集泛化补充说明归档**。
+
+---
+
+## exp12 — Fixed-configuration evaluation on new ImageNet samples · 2026-12-11
+
+### Purpose and protocol
+
+The development experiments and configuration-selection process are retained; the exp1–exp9 tuning process was not rerun. Final evaluation uses new samples to reduce selection bias from reusing development images. The project author performed the formal run, and the assistant subsequently inspected its artifacts without modifying them.
+
+- **Samples:** ImageNet holdout, 1000 classes with 1 image per class. There is no overlap with the currently known dev/legacy-submission indices or the 4913 IDs in the frozen exclusion list.
+- **Historical gap:** The exact exp1 sample list, seed and source-file identity were not archived per run. An additional 1000 candidate images were conservatively reconstructed from the early sampling algorithm and excluded. This does not recover the exact historical membership.
+- **Surrogate:** Salman2020Do_R50 + Debenedetti2022Light_XCiT-S12, with equal probability weights; the four targets are unchanged from exp9/10.
+- **Attack:** PGD-L∞, 20 steps, step size ε/4, random start, CE, MI=1, DI=0, TI=0; ε={0,1,2,4,6,8}/255. Gaussian noise has mean ε and variance 0.001 and is projected to the same budget. No white-box reference was included.
+- **Run:** batch=32, run seed=42, selection seed=42; RTX 4080 Laptop GPU. Evaluation/AUC time was 567.67 seconds, excluding data/model loading and plotting. Configuration timestamp: 14:18:33; completion timestamp: 14:28:05 (+08:00).
+
+### Main results
+
+Accuracy uses all 1000 images as the denominator. AUC is the raw integral, and comparisons are restricted to the corresponding evaluation settings.
+
+| Target | clean | transfer@8/255 | Gaussian@8/255 | transfer AUC | Gaussian AUC |
+|---|---:|---:|---:|---:|---:|
+| Standard_R50 | 76.7% | 32.5% | 74.2% | 0.018263 | 0.023655 |
+| Engstrom2019Robustness | 61.6% | 39.8% | 61.7% | 0.016312 | 0.019343 |
+| Singh ConvNeXt-T-ConvStem | 73.4% | 52.0% | 73.2% | 0.019878 | 0.022996 |
+| Singh ViT-S-ConvStem | 72.5% | 49.6% | 73.1% | 0.019494 | 0.022839 |
+
+Evidence: [CSV](outputs/ImageNet-holdout-1000/results.csv), [config](outputs/ImageNet-holdout-1000/config.json), [manifest](outputs/ImageNet-holdout-1000/run_manifest.json), [protocol](outputs/ImageNet-holdout-1000/protocol.json), [curves](outputs/ImageNet-holdout-1000/curves_panels.png).
+
+Transfer accuracy decreases as the budget increases for all four targets. At the largest budget, the net drops from clean accuracy are 44.2, 21.8, 21.4 and 22.9 percentage points, respectively, all substantially larger than the effect of the specified Gaussian baseline. The selected configuration remains effective on these new samples; this does not establish universal effectiveness or field-wide optimality.
+
+Relative to exp10 at the same budget, accuracy changes are +0.5, +1.6, −0.4 and −0.6 percentage points, with similar overall trends. The images differ, and historical attack RNG/environment records are incomplete. These differences neither prove that overlap had no effect nor isolate the effect of removing overlap; no statistical-significance conclusion is supported. The baseline is not upgraded, and the holdout results are not used for further tuning.
+
+### Verification, acceptance fixes and limits
+
+The 12 exported exp12 files are byte-identical to runs/exp12. The 48 result rows and 8 recomputed AUCs agree with the records, and the sample, exclusion-list and image hashes match. Including the three older showcase sets, verification covered 30 files, 192 result rows and 32 AUCs. The recorded source hashes matched the source files inspected before the acceptance fixes.
+
+Subsequent acceptance work addressed index overwriting and default image cleanup during preparation, successful exit status after CIFAR preparation failure, frozen restoration's dependence on old local indices, missing ignore rules and outdated documentation. Regression checks used temporary directories. The full attack evaluation was not rerun for these changes, and no original runs/outputs snapshots were rewritten. Exp12's source hashes continue to identify the code used for that run; they must not be replaced with hashes of the later fixes.
+
+Limits: a single run, with no repeated-run variance estimates or model-weight hashes; restricted access to the local CIFAR batch directory, whose current readiness remains unverified; no validated fresh installation or real-model rerun on another machine. Updating the original course report and ZIP archives is outside this scope.

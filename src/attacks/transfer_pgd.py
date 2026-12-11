@@ -1,16 +1,15 @@
 """Transfer-oriented PGD-Linf: MI + DI + TI + CW/margin loss.
 
 These enhancements are applied when crafting adversarial examples on the
-*surrogate* model, to improve cross-model (black-box) transferability:
+*surrogate* model. Their effect on transferability is setting-dependent:
 
-- MI  (Dong et al. 2018): momentum on the (L1-normalized) gradient stabilizes
-      the update direction across iterations, yielding more transferable perturbations.
+- MI  (Dong et al. 2018): momentum accumulates the L1-normalized gradient.
 - DI  (Xie et al. 2019): random resize + pad of the input at each step (input
-      diversity) prevents over-fitting the perturbation to the surrogate.
+      diversity) changes the inputs used for gradient computation.
 - TI  (Dong et al. 2019): convolve the gradient with a fixed Gaussian kernel,
       approximating an attack averaged over translated inputs.
 - margin (CW-style): maximize ``max_{k!=y} z_k - z_y`` instead of cross-entropy;
-      a decision-boundary-oriented loss that transfers better than CE.
+      an alternative objective, not guaranteed to outperform CE.
 
 All options degrade gracefully to plain PGD when disabled (momentum=0, di_prob=0,
 ti_kernel_size<=1, loss="ce").

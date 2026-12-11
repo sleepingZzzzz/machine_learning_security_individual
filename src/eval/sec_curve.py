@@ -52,9 +52,8 @@ def plot_per_model_panels(
     on their own scale instead of being crowded into a single axes.
 
     When ``surrogate_whitebox`` is provided, it is overlaid as a grey dashed
-    reference on every *target* panel — making the core finding visible at a
-    glance: PGD crushes the surrogate under white-box, yet barely dents the
-    (robust) targets under transfer.
+    reference on every *target* panel. The observed white-box/transfer gap
+    depends on the models and experiment; no ordering is guaranteed.
     """
     model_names = list(results.keys())
     n = len(model_names)
