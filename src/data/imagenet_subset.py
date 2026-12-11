@@ -1,4 +1,4 @@
-"""Load the fixed 1000-sample ImageNet val subset."""
+"""Load an explicitly selected ImageNet index without prefix truncation."""
 
 import csv
 from dataclasses import dataclass

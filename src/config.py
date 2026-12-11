@@ -11,6 +11,10 @@ IMAGE_DIR = DATA_ROOT / "data"
 INDICES_CSV = DATA_ROOT / "indices_4000_seed42.csv"
 # Submission set: balanced 1000 (1 per class), a subset of the dev set.
 SUBMISSION_INDICES_CSV = DATA_ROOT / "indices_1000_seed42.csv"
+HOLDOUT_ROOT = PROJECT_ROOT / "datasets" / "imagenet_holdout"
+HOLDOUT_INDICES_CSV = HOLDOUT_ROOT / "indices.csv"
+HOLDOUT_IMAGE_DIR = HOLDOUT_ROOT / "data"
+HOLDOUT_MANIFEST = HOLDOUT_ROOT / "split_manifest.json"
 CIFAR10_DIR = PROJECT_ROOT / "datasets" / "cifar10"
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
 RUNS_DIR = PROJECT_ROOT / "runs"
@@ -24,22 +28,21 @@ ROBUST_MODEL_NAME = "Engstrom2019Robustness"
 
 # ── Transfer (black-box) attack setup ─────────────────────────────────────
 # Surrogate = the model the attacker actually has. We use a *robust* ResNet-50
-# (Salman2020Do_R50): adversarial examples crafted on robust features tend to
-# transfer better, and an attack that defeats robust targets should a fortiori
-# defeat the (easier) non-robust target. Surrogate is held-out from all targets.
+# (Salman2020Do_R50), selected in the project's development comparisons.
+# Surrogate members and target models are distinct; target gradients are unused.
 SURROGATE_MODEL_NAME = "Salman2020Do_R50"
 # Surrogate mode: "single" uses SURROGATE_MODEL_NAME; "ensemble" uses
-# SURROGATE_ENSEMBLE (probability-averaged). Multi-architecture *robust* ensemble
-# keeps gradient quality high (non-robust members proven unhelpful, see log.md).
-# Default = "ensemble": this is the submitted SOTA (baseline3 / exp9), so a bare
-# `python -m src.run --full` reproduces outputs/.
+# SURROGATE_ENSEMBLE (probability-averaged). The selected exp9 configuration was
+# evaluated on new samples in exp12. A bare --full uses dev, not holdout;
+# historical outputs are retained, and new runs may differ numerically.
 SURROGATE_MODE = "ensemble"
 SURROGATE_ENSEMBLE = [
     "Salman2020Do_R50",              # robust CNN (ResNet-50)
-    "Debenedetti2022Light_XCiT-S12",  # robust transformer (XCiT), orthogonal arch
+    "Debenedetti2022Light_XCiT-S12",  # robust transformer (XCiT)
 ]
 SURROGATE_ENSEMBLE_WEIGHTS = None  # None = equal weights
-# Held-out targets simulating unknown defender models; disjoint from surrogate,
+# Targets are excluded from attack gradients, but were used in development comparisons.
+# They are distinct from surrogate members and
 # spread across robustness and architectures (satisfies the assignment's
 # "include one non-robust + one robust evaluated model" requirement):
 #   Standard_R50                    - non-robust ResNet-50 (RobustBench standard)
@@ -77,17 +80,14 @@ PGD_STEPS = 20
 PGD_RANDOM_START = True
 
 # ── Transfer enhancements (applied ONLY when crafting on the surrogate) ──────
-# Boost cross-model transferability. White-box reference (pgd_whitebox) stays
-# plain PGD. Literature-standard defaults; CLI flags override per-run.
+# Existing transfer components; their benefits depend on the setting.
+# White-box reference (pgd_whitebox) stays plain PGD. CLI flags override per-run.
 #   TRANSFER_LOSS: "ce" | "margin" (CW logit-margin, decision-boundary oriented)
 #   MI_MOMENTUM  : MI-FGSM momentum decay (0 disables)
 #   DI_PROB      : DI input-diversity probability (0 disables)
 #   TI_KERNEL_SIZE: TI gaussian-kernel size (<=1 disables)
-# DI/TI default to OFF: ablations (exp4/exp7/exp8) showed both *hurt* transfer
-# from a robust surrogate (esp. TI low-pass damaging high-frequency attacks on
-# non-robust targets). Re-enable via CLI only for deliberate experiments.
-# Default loss = "ce": matches the submitted SOTA (baseline3 / exp9); margin was
-# ablated as neutral (exp5/exp6). Override per-run with --transfer-loss.
+# DI/TI stay OFF and loss stays CE, following the project's recorded comparisons.
+# Those single-run comparisons do not establish universal effects or mechanisms.
 TRANSFER_LOSS = "ce"
 MI_MOMENTUM = 1.0
 DI_PROB = 0.0
@@ -102,13 +102,15 @@ EPSILONS = [0, 1 / 255, 2 / 255, 4 / 255, 6 / 255, 8 / 255]
 
 # ── Defaults ───────────────────────────────────────────────────────────────
 DEFAULT_SEED = 42
+DEFAULT_RUN_SEED = 42
+DEFAULT_SELECTION_SEED = 42
 DEFAULT_N_SAMPLES = 4000
 DEFAULT_PER_CLASS = 4
 DEFAULT_BATCH_SIZE = 16
 
-# ── CIFAR-10 (supplementary: cross-dataset generalization check) ────────────
-# Same transfer recipe as ImageNet (held-out targets, robust ensemble surrogate),
-# on a *different* dataset to test whether the attack generalizes. RobustBench
+# ── CIFAR-10 (supplementary experiment with different data and models) ──────
+# Same attack settings, but different models, labels, resolution and batch size
+# in exp11; this is not evidence of universal generalization. RobustBench
 # CIFAR-10/Linf models take [0,1] 32x32 input (normalization is internal). All
 # surrogate members are disjoint from the targets.
 CIFAR10_IMAGE_SIZE = 32
