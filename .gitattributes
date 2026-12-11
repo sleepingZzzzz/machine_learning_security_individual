@@ -1,0 +1,6 @@
+# Preserve exact bytes for newly frozen evidence with recorded SHA-256 hashes.
+# Do not renormalize historical snapshots or the source tree.
+/datasets/imagenet_holdout/*.csv -text
+/datasets/imagenet_holdout/*.txt -text
+/datasets/imagenet_holdout/*.json -text
+/outputs/ImageNet-holdout-1000/** -text

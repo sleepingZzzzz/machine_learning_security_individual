@@ -14,6 +14,11 @@ __pycache__/
 /datasets/imagenet_kaggle/
 /datasets/cifar10/
 /datasets/imagenet_full/
+# Keep only the frozen holdout metadata; images and incidental files stay local.
+/datasets/imagenet_holdout/*
+!/datasets/imagenet_holdout/indices.csv
+!/datasets/imagenet_holdout/excluded_ids.txt
+!/datasets/imagenet_holdout/split_manifest.json
 
 # Model weight cache (large binaries)
 /models/
@@ -21,11 +26,12 @@ __pycache__/
 # Experiment snapshots (regenerable)
 /runs/
 
-# Assignment spec & report draft (personal info)
-/Project-ind.pdf
-/report-ind.docx
+# Original course materials and submission archives (local only)
+/local_artifacts/
 
-# NOTE: /outputs/ is intentionally tracked — used to curate submission SOTA results.
-# Submission artifacts (contain personal info; not source)
-/*.zip
-/*.pdf
+# Only reviewed result snapshots are included; reproduction exports stay local.
+/outputs/*
+!/outputs/ImageNet-4000/
+!/outputs/ImageNet-1000/
+!/outputs/CIFAR10-1000/
+!/outputs/ImageNet-holdout-1000/
