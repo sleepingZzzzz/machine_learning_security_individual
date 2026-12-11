@@ -1,8 +1,11 @@
 import argparse
 import csv
+import hashlib
+import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -195,26 +198,41 @@ def download_cifar10(out_dir: Path) -> None:
 
 
 def write_indices_csv(samples: list[Sample], out_csv: Path) -> None:
+    check_indices_csv(samples, out_csv)
+    if out_csv.exists():
+        return
     ensure_dir(out_csv.parent)
-    with out_csv.open("w", encoding="utf-8", newline="") as f:
+    with out_csv.open("x", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["image_id", "wnid", "class_idx"])
         for s in samples:
             w.writerow([s.image_id, s.wnid, s.class_idx])
 
 
+def check_indices_csv(samples: list[Sample], path: Path) -> None:
+    """Reject changed selections before any image or index mutation."""
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as stream:
+            existing = list(csv.DictReader(stream))
+        expected = [{"image_id": s.image_id, "wnid": s.wnid, "class_idx": str(s.class_idx)}
+                    for s in samples]
+        if existing != expected:
+            raise ValueError(f"Refusing to replace historical index: {path}. Use a separate --root.")
+
+
 def move_existing_val_jpegs(root: Path, data_dir: Path) -> int:
     """
-    Move any ILSVRC2012_val_*.JPEG from root into data_dir, to keep a clean structure.
+    Copy root-level JPEGs into data_dir, preserving the original files.
     """
     ensure_dir(data_dir)
     moved = 0
     for p in root.glob("ILSVRC2012_val_*.JPEG"):
         target = data_dir / p.name
         if target.exists():
-            p.unlink()
+            if _sha256(p) != _sha256(target):
+                raise ValueError(f"Conflicting image copies: {p} and {target}")
             continue
-        shutil.move(str(p), str(target))
+        shutil.copy2(p, target)
         moved += 1
     return moved
 
@@ -360,6 +378,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Prepare a balanced ImageNet val subset (default 4/class = 4000) from Kaggle, plus CIFAR-10."
     )
+    parser.add_argument("--split", choices=["dev", "holdout"], default="dev",
+                        help="Prepare legacy dev data or a separate, disjoint holdout.")
+    parser.add_argument("--holdout-root", type=Path,
+                        default=Path(__file__).resolve().parent / "imagenet_holdout")
+    parser.add_argument("--from-snapshot", type=Path,
+                        help="Restore holdout from a completed run/display snapshot; no resampling or download.")
     parser.add_argument(
         "--root",
         type=str,
@@ -389,10 +413,13 @@ def main() -> int:
         default=0,
         help="If >0, only download up to this many images (useful for smoke tests).",
     )
-    parser.add_argument(
+    cleanup = parser.add_mutually_exclusive_group()
+    cleanup.add_argument("--clean", action="store_true",
+                         help="Explicitly delete dev JPEGs outside this selection after index checks.")
+    cleanup.add_argument(
         "--no-clean",
         action="store_true",
-        help="Do not delete JPEGs that are outside the canonical balanced set.",
+        help="Keep existing JPEGs (the default; retained for compatibility).",
     )
     parser.add_argument(
         "--skip-cifar10",
@@ -432,6 +459,24 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.per_class < 1 or args.max_download < 0:
+        parser.error("--per-class must be positive and --max-download nonnegative")
+    if args.from_snapshot and args.split != "holdout":
+        parser.error("--from-snapshot requires --split holdout")
+
+    if args.split == "holdout":
+        if not args.from_local_val:
+            parser.error("holdout preparation requires --from-local-val; no automatic download")
+        if args.max_download:
+            parser.error("holdout preparation requires all 1000 selected files; partial preparation is disabled")
+        if args.clean:
+            parser.error("--clean is only available for legacy dev preparation")
+        if args.from_snapshot:
+            return restore_holdout(args.from_snapshot.resolve(), args.holdout_root.resolve(),
+                                   Path(args.from_local_val).resolve())
+        return prepare_holdout(Path(args.root).resolve(), args.holdout_root.resolve(),
+                               Path(args.from_local_val).resolve(), args.seed)
+
     root = Path(args.root).resolve()
     loc_csv = root / "LOC_val_solution.csv"
     loc_zip = root / "LOC_val_solution.csv.zip"
@@ -464,14 +509,8 @@ def main() -> int:
     log("Step 2/7: Loading LOC_synset_mapping.txt (wnid -> class_idx)...")
     wnid_to_idx = read_synset_mapping(mapping_path)
 
-    # 3) Normalize folder layout
-    log("Step 3/7: Normalizing folder layout (moving existing val JPEGs into data/)...")
-    moved = move_existing_val_jpegs(root, data_dir)
-    if moved:
-        log(f"Moved {moved} existing JPEG(s) into {data_dir}")
-
-    # 4) Balanced (stratified) sampling: per_class images for each of the 1000 classes
-    log("Step 4/7: Balanced sampling and writing index CSVs...")
+    # Preflight BOTH indices before any image copying, deletion or index writing.
+    log("Checking balanced selections against existing indices...")
     items = read_loc_val_solution(loc_csv)
     samples = choose_samples_stratified(
         items, wnid_to_idx, per_class=args.per_class, seed=args.seed
@@ -479,23 +518,28 @@ def main() -> int:
     total = len(samples)
 
     indices_csv = root / f"indices_{total}_seed{args.seed}.csv"
+    submission = take_per_class(samples, 1)
+    submission_csv = root / f"indices_{len(submission)}_seed{args.seed}.csv"
+    check_indices_csv(samples, indices_csv)
+    check_indices_csv(submission, submission_csv)
+    log("Step 3/7: Copying root-level JPEGs into data/ (originals retained)...")
+    moved = move_existing_val_jpegs(root, data_dir)
+    log("Step 4/7: Writing missing indices (existing identical files retained)...")
     write_indices_csv(samples, indices_csv)
     log(f"Wrote dev index CSV ({total} imgs, {args.per_class}/class): {indices_csv}")
 
     # Balanced 1000 (1/class) submission subset of the dev set
-    submission = take_per_class(samples, 1)
-    submission_csv = root / f"indices_{len(submission)}_seed{args.seed}.csv"
     if submission_csv != indices_csv:
         write_indices_csv(submission, submission_csv)
         log(f"Wrote submission index CSV ({len(submission)} imgs, 1/class): {submission_csv}")
 
     # 5) Clean up images outside the canonical set (handles "n>4" and old random samples)
     canonical_ids = {s.image_id for s in samples}
-    if not args.no_clean:
+    if args.clean:
         removed = cleanup_data_dir(data_dir, canonical_ids)
         log(f"Step 5/7: Cleanup removed {removed} JPEG(s) outside the canonical set.")
     else:
-        log("Step 5/7: Cleanup skipped (--no-clean).")
+        log("Step 5/7: Cleanup skipped (default; --clean opts in).")
 
     # 6) Materialize images into data/ — either copy from a local val dir (offline,
     #    no rate limit) or download per-file from Kaggle (round-robin + 429 backoff).
@@ -554,12 +598,15 @@ def main() -> int:
     # 7) CIFAR-10 (separate dataset, separate folder)
     log("Step 7/7: CIFAR-10 test set...")
     cifar10_dir = Path(args.cifar10_dir).resolve()
+    cifar_status = {"status": "skipped", "error": None}
     if args.skip_cifar10:
         log("CIFAR-10 download skipped (--skip-cifar10).")
     else:
         try:
             download_cifar10(cifar10_dir)
+            cifar_status["status"] = "completed"
         except Exception as e:  # noqa: BLE001
+            cifar_status = {"status": "failed", "error": str(e)}
             log(f"CIFAR-10 download failed: {e}")
 
     manifest = {
@@ -570,7 +617,7 @@ def main() -> int:
         "n_samples": total,
         "seed": args.seed,
         "max_download": args.max_download,
-        "moved_existing_jpegs": moved,
+        "copied_existing_jpegs": moved,
         "downloaded": ok,
         "skipped_existing": skipped,
         "failed": failures,
@@ -578,17 +625,216 @@ def main() -> int:
         "submission_csv": str(submission_csv),
         "data_dir": str(data_dir),
         "cifar10_dir": str(cifar10_dir) if not args.skip_cifar10 else None,
+        "cifar10": cifar_status,
         "elapsed_sec": round(time.time() - t0, 2),
     }
-    (root / "download_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_path = root / "download_manifest.json"
+    attempt = 1
+    while manifest_path.exists():
+        manifest_path = root / f"download_manifest_{attempt}.json"
+        attempt += 1
+    with manifest_path.open("x", encoding="utf-8") as stream:
+        json.dump(manifest, stream, indent=2)
+    log(f"Preparation record: {manifest_path}")
 
     log("Done.")
     log(f"- dev indices:        {indices_csv}")
     log(f"- submission indices: {submission_csv}")
     log(f"- images:  {data_dir}  (downloaded {ok}, skipped {skipped}, failed {len(failures)})")
-    if failures:
+    if failures or cifar_status["status"] == "failed":
         log("Some downloads failed. Re-run the script to retry; it will skip existing JPEGs.")
         return 2
+    return 0
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_frozen(path: Path, content: bytes) -> None:
+    if path.exists():
+        if path.read_bytes() != content:
+            raise ValueError(f"Refusing to replace frozen holdout metadata: {path}")
+        return
+    with path.open("xb") as stream:
+        stream.write(content)
+
+
+def restore_holdout(snapshot: Path, out_root: Path, local_val: Path) -> int:
+    """Materialize the archived selection without historical local index files.
+
+    Preserve the original manifest (including its historical source path). The
+    snapshot's selected_indices.csv uses CSV writer line endings; reconstruct
+    the canonical LF index and verify its original hash before copying images.
+    """
+    if out_root == snapshot or snapshot in out_root.parents or out_root in snapshot.parents:
+        raise ValueError("Snapshot and holdout roots must be separate, non-nested directories")
+    if not local_val.is_dir():
+        raise FileNotFoundError(f"Local ImageNet val directory not found: {local_val}")
+    if json.loads((snapshot / "status.json").read_text(encoding="utf-8"))["status"] != "completed":
+        raise ValueError("Restore requires a completed snapshot")
+    manifest = json.loads((snapshot / "split_manifest.json").read_text(encoding="utf-8"))
+    with (snapshot / "selected_indices.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if (manifest["dataset"], manifest["split"], manifest["n_samples"],
+            manifest["num_classes"], manifest["per_class"]) != ("imagenet", "holdout", 1000, 1000, 1):
+        raise ValueError("Expected a complete 1000-class ImageNet holdout snapshot")
+    if len(rows) != 1000 or {int(r["class_idx"]) for r in rows} != set(range(1000)):
+        raise ValueError("Expected exactly one image per class")
+    ids = {r["image_id"] for r in rows}
+    if len(ids) != 1000 or any(not re.fullmatch(r"ILSVRC2012_val_\d{8}", r["image_id"])
+                             or not re.fullmatch(r"n\d{8}", r["wnid"]) for r in rows):
+        raise ValueError("Invalid or duplicate ImageNet IDs")
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["image_id", "wnid", "class_idx"])
+    writer.writerows((r["image_id"], r["wnid"], int(r["class_idx"])) for r in rows)
+    index_bytes = buffer.getvalue().encode("utf-8")
+    exclusion_bytes = (snapshot / "excluded_ids.txt").read_bytes()
+    excluded = set(exclusion_bytes.decode("utf-8").splitlines())
+    if (hashlib.sha256(index_bytes).hexdigest() != manifest["indices_sha256"]
+            or hashlib.sha256(exclusion_bytes).hexdigest() != manifest["excluded_ids_sha256"]
+            or len(excluded) != manifest["excluded_count"] or ids & excluded
+            or set(manifest["image_sha256"]) != ids):
+        raise ValueError("Frozen selection/exclusion integrity check failed")
+    metadata = {"indices.csv": index_bytes, "excluded_ids.txt": exclusion_bytes,
+                "split_manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")}
+    for name, content in metadata.items():
+        dst = out_root / name
+        if dst.exists() and dst.read_bytes() != content:
+            raise ValueError(f"Refusing to replace frozen metadata: {dst}")
+    copies = []
+    for row in rows:
+        name = row["image_id"] + ".JPEG"
+        dst = out_root / "data" / name
+        src = local_val / row["wnid"] / name
+        if not src.is_file():
+            src = local_val / name
+        # All existing destinations and missing sources are checked before writes.
+        candidate = dst if dst.exists() else src
+        if not candidate.is_file() or _sha256(candidate) != manifest["image_sha256"][row["image_id"]]:
+            raise ValueError(f"Missing or different JPEG; no resampling: {candidate}")
+        copies.append((src, dst, manifest["image_sha256"][row["image_id"]]))
+    (out_root / "data").mkdir(parents=True, exist_ok=True)
+    for src, dst, expected in copies:
+        if not dst.exists():
+            shutil.copy2(src, dst)
+        if _sha256(dst) != expected:
+            raise ValueError(f"Copy verification failed: {dst}")
+    for name, content in metadata.items():
+        _write_frozen(out_root / name, content)
+    log(f"Restored frozen holdout: 1000 images, no resampling; {out_root}")
+    return 0
+
+
+def prepare_holdout(legacy_root: Path, out_root: Path, local_val: Path, seed: int) -> int:
+    """Prepare one image per class, without modifying legacy data or downloading.
+
+    The original exp1 index was not archived. Its historical random-sampling
+    algorithm is reconstructed conservatively using current source metadata;
+    this exclusion does not certify the exact membership of that old run.
+    """
+    if out_root == legacy_root or legacy_root in out_root.parents or out_root in legacy_root.parents:
+        raise ValueError("Holdout and legacy roots must be separate, non-nested directories")
+    if not local_val.is_dir():
+        raise FileNotFoundError(f"Local ImageNet val directory not found: {local_val}")
+    label_path = legacy_root / "LOC_val_solution.csv"
+    mapping_path = legacy_root / "LOC_synset_mapping.txt"
+    mapping = read_synset_mapping(mapping_path)
+    items = read_loc_val_solution(label_path)
+    if len(mapping) != 1000 or len({image_id for image_id, _ in items}) != len(items):
+        raise ValueError("Expected 1000 unique classes and unique validation image IDs")
+    by_id = {image_id: wnid for image_id, wnid in items}
+    excluded: set[str] = set()
+    sources = []
+    index_paths = sorted(legacy_root.glob("indices_*.csv"))
+    required = {"indices_4000_seed42.csv", "indices_1000_seed42.csv"}
+    if not required <= {p.name for p in index_paths}:
+        raise FileNotFoundError("Both legacy dev and submission indices are required for exclusion")
+    for path in index_paths:
+        with path.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        for row in rows:
+            if by_id.get(row["image_id"]) != row["wnid"] or mapping[row["wnid"]] != int(row["class_idx"]):
+                raise ValueError(f"Index/label mismatch in {path}: {row['image_id']}")
+        excluded.update(row["image_id"] for row in rows)
+        sources.append({"file": path.name, "sha256": _sha256(path), "n_samples": len(rows)})
+    # d777dc5::choose_samples sampled the CSV-order candidate list, without
+    # class stratification. Include this reconstructed set in the exclusion.
+    legacy_candidates = [(image_id, wnid) for image_id, wnid in items if wnid in mapping]
+    reconstructed = random.Random(42).sample(legacy_candidates, 1000)
+    excluded.update(image_id for image_id, _ in reconstructed)
+    remaining = [(image_id, wnid) for image_id, wnid in items if image_id not in excluded]
+    samples = choose_samples_stratified(remaining, mapping, per_class=1, seed=seed)
+    if len(samples) != 1000 or {s.image_id for s in samples} & excluded:
+        raise ValueError("Holdout size/disjointness check failed")
+
+    # Resolve all selected files before writing anything. Never redraw to avoid
+    # missing images: that would silently change the preselected evaluation set.
+    source_images = []
+    missing = []
+    for sample in samples:
+        path = local_val / sample.wnid / f"{sample.image_id}.JPEG"
+        if not path.is_file():
+            path = local_val / f"{sample.image_id}.JPEG"
+        if not path.is_file():
+            missing.append(sample.image_id)
+        source_images.append(path)
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} selected holdout JPEGs missing; no resampling. First IDs: {missing[:10]}")
+
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["image_id", "wnid", "class_idx"])
+    writer.writerows((s.image_id, s.wnid, s.class_idx) for s in samples)
+    index_bytes = buffer.getvalue().encode("utf-8")
+    exclusion_bytes = ("\n".join(sorted(excluded)) + "\n").encode("utf-8")
+    image_hashes = {sample.image_id: _sha256(path) for sample, path in zip(samples, source_images)}
+    manifest = {
+        "schema_version": 1, "split": "holdout", "dataset": "imagenet",
+        "seed": seed, "num_classes": 1000, "per_class": 1, "n_samples": 1000,
+        "indices_file": "indices.csv", "indices_sha256": hashlib.sha256(index_bytes).hexdigest(),
+        "excluded_ids_file": "excluded_ids.txt",
+        "excluded_ids_sha256": hashlib.sha256(exclusion_bytes).hexdigest(),
+        "excluded_count": len(excluded), "overlap_with_exclusions": 0,
+        "exclusion_sources": sources,
+        "source_metadata": {p.name: _sha256(p) for p in (label_path, mapping_path)},
+        "legacy_reconstruction": {
+            "reference": "d777dc5:datasets/download.py::choose_samples",
+            "algorithm": "random.Random(42).sample(filtered_CSV_order, 1000)",
+            "n_samples": 1000,
+            "status": "conservative reconstructed exclusion, not an archived exp1 index",
+            "limitation": "Exact historical membership, seed and source-file identity were not archived per run.",
+        },
+        "local_source": str(local_val), "image_sha256": image_hashes,
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    metadata = {"indices.csv": index_bytes, "excluded_ids.txt": exclusion_bytes,
+                "split_manifest.json": manifest_bytes}
+    for name, content in metadata.items():
+        path = out_root / name
+        if path.exists() and path.read_bytes() != content:
+            raise ValueError(f"Existing holdout differs; refusing to overwrite: {path}")
+    data_dir = out_root / "data"
+    for sample in samples:
+        dst = data_dir / f"{sample.image_id}.JPEG"
+        if dst.exists() and _sha256(dst) != image_hashes[sample.image_id]:
+            raise ValueError(f"Existing holdout image differs: {dst}")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for sample, src in zip(samples, source_images):
+        dst = data_dir / f"{sample.image_id}.JPEG"
+        if not dst.exists():
+            shutil.copy2(src, dst)
+        if _sha256(dst) != image_hashes[sample.image_id]:
+            raise ValueError(f"Copy verification failed: {dst}")
+    for name, content in metadata.items():
+        _write_frozen(out_root / name, content)
+    log(f"Holdout ready: 1000 classes, 1/class, 1000 images; {len(excluded)} excluded IDs; overlap=0")
+    log(f"Frozen index and manifest: {out_root}")
     return 0
 
 
